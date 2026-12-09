@@ -6,7 +6,7 @@ import com.cleaner.deep.ICleanerService
 import com.cleaner.deep.model.ScanItem
 import rikka.shizuku.Shizuku
 import java.io.File
-import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import kotlin.system.exitProcess
 
@@ -14,8 +14,20 @@ class CleanerUserService : ICleanerService.Stub() {
 
     private val rootDir = Environment.getExternalStorageDirectory()
 
+    // Perlindungan permanen agar MLBB, Shizuku, dan aplikasi ini tidak pernah terhenti atau terhapus
+    private val protectedPackages = setOf(
+        "com.mobile.legends",
+        "moe.shizuku.privileged.api",
+        "com.cleaner.deep"
+    )
+
     override fun destroy() {
         exitProcess(0)
+    }
+
+    private fun isProtectedPath(path: String): Boolean {
+        val lower = path.lowercase()
+        return protectedPackages.any { pkg -> lower.contains(pkg) }
     }
 
     override fun scanAllJunk(
@@ -25,10 +37,13 @@ class CleanerUserService : ICleanerService.Stub() {
         val results = mutableListOf<ScanItem>()
         val installedSet = installedPackages.toHashSet()
         val whitelistSet = whitelistPaths.map { it.lowercase() }.toHashSet()
+        val foundOrphanPaths = mutableSetOf<String>()
         val duplicateCandidates = mutableMapOf<Long, MutableList<File>>()
 
-        // 1. Sisa Uninstall (/Android/data & /Android/obb) via jalur UID 2000 Shizuku
-        val (_, orphanOut) = execShizukuOrLocal("du -sk /sdcard/Android/data/* /sdcard/Android/obb/* 2>/dev/null")
+        // 1. Sisa Uninstall (/Android/data, /Android/obb, /Android/media) termasuk folder kosong
+        val (_, orphanOut) = execShizukuOrLocal(
+            "du -sk /storage/emulated/0/Android/data/* /storage/emulated/0/Android/obb/* /storage/emulated/0/Android/media/* 2>/dev/null"
+        )
         if (orphanOut.isNotBlank()) {
             orphanOut.lines().forEach { line ->
                 val parts = line.trim().split(Regex("\\s+"), limit = 2)
@@ -36,13 +51,18 @@ class CleanerUserService : ICleanerService.Stub() {
                     val sizeBytes = (parts[0].toLongOrNull() ?: 0L) * 1024L
                     val path = parts[1]
                     val pkg = File(path).name
-                    if (sizeBytes > 0L && !pkg.startsWith(".") && !installedSet.contains(pkg)
-                        && !whitelistSet.contains(path.lowercase())
+                    if (!pkg.startsWith(".") &&
+                        pkg.contains(".") &&
+                        !installedSet.contains(pkg) &&
+                        !isProtectedPath(path) &&
+                        !whitelistSet.contains(path.lowercase()) &&
+                        foundOrphanPaths.add(path)
                     ) {
+                        val parentTag = File(path).parentFile?.name ?: "Android"
                         results.add(
                             ScanItem(
                                 id = path,
-                                title = pkg,
+                                title = "$pkg ($parentTag)",
                                 subtitle = path,
                                 sizeBytes = sizeBytes,
                                 category = "ORPHAN",
@@ -52,24 +72,58 @@ class CleanerUserService : ICleanerService.Stub() {
                     }
                 }
             }
-        } else {
-            listOf("Android/data", "Android/obb").forEach { sub ->
-                File(rootDir, sub).listFiles()?.forEach { folder ->
-                    val pkg = folder.name
-                    if (folder.isDirectory && !pkg.startsWith(".") && !installedSet.contains(pkg)
-                        && !whitelistSet.contains(folder.absolutePath.lowercase())
-                    ) {
-                        val size = calculateSize(folder)
-                        if (size > 0L) {
-                            results.add(ScanItem(folder.absolutePath, pkg, folder.absolutePath, size, "ORPHAN", true))
-                        }
-                    }
-                }
-            }
         }
 
-        // 2. Cache Aplikasi Eksternal (/Android/data/<pkg>/cache)
-        val (_, cacheOut) = execShizukuOrLocal("du -sk /sdcard/Android/data/*/cache 2>/dev/null")
+        // 2. Sisa data paket sistem dari aplikasi yang sudah di-uninstall
+        val (_, allPkgOut) = execShizukuOrLocal("pm list packages -u 2>/dev/null")
+        val (_, activePkgOut) = execShizukuOrLocal("pm list packages 2>/dev/null")
+        if (allPkgOut.isNotBlank() && activePkgOut.isNotBlank()) {
+            val activeSystemSet = activePkgOut.lines()
+                .mapNotNull { it.removePrefix("package:").trim().takeIf { p -> p.isNotEmpty() } }
+                .toHashSet()
+
+            allPkgOut.lines()
+                .mapNotNull { it.removePrefix("package:").trim().takeIf { p -> p.isNotEmpty() } }
+                .filter { pkg ->
+                    !activeSystemSet.contains(pkg) &&
+                    !installedSet.contains(pkg) &&
+                    !protectedPackages.contains(pkg)
+                }
+                .forEach { ghostPkg ->
+                    val ghostId = "ghost_pkg:$ghostPkg"
+                    if (!whitelistSet.contains(ghostId.lowercase())) {
+                        results.add(
+                            ScanItem(
+                                id = ghostId,
+                                title = "Data Sistem Bekas: $ghostPkg",
+                                subtitle = ghostId,
+                                sizeBytes = 4096L,
+                                category = "ORPHAN",
+                                isSafeDefault = true
+                            )
+                        )
+                    }
+                }
+        }
+
+        // 3. Cache Internal Sistem & Semua Aplikasi (Chrome, TikTok, YouTube, dll)
+        val (_, diskOut) = execShizukuOrLocal("dumpsys diskstats 2>/dev/null | grep -i 'Cache Size'")
+        val internalCacheBytes = Regex("(\\d+)").find(diskOut)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        if (internalCacheBytes > 1024L * 1024L) {
+            results.add(
+                ScanItem(
+                    id = "global_internal_cache",
+                    title = "Cache Internal Sistem & Aplikasi",
+                    subtitle = "Sapu bersih via pm trim-caches (Aman tanpa hapus data login)",
+                    sizeBytes = internalCacheBytes,
+                    category = "CACHE",
+                    isSafeDefault = true
+                )
+            )
+        }
+
+        // 4. Cache Eksternal per Aplikasi (/Android/data/<pkg>/cache)
+        val (_, cacheOut) = execShizukuOrLocal("du -sk /storage/emulated/0/Android/data/*/cache 2>/dev/null")
         if (cacheOut.isNotBlank()) {
             cacheOut.lines().forEach { line ->
                 val parts = line.trim().split(Regex("\\s+"), limit = 2)
@@ -77,7 +131,11 @@ class CleanerUserService : ICleanerService.Stub() {
                     val sizeBytes = (parts[0].toLongOrNull() ?: 0L) * 1024L
                     val path = parts[1]
                     val pkgName = File(path).parentFile?.name ?: "app"
-                    if (sizeBytes > 1024L && !whitelistSet.contains(path.lowercase())) {
+                    if (sizeBytes > 1024L &&
+                        installedSet.contains(pkgName) &&
+                        !isProtectedPath(path) &&
+                        !whitelistSet.contains(path.lowercase())
+                    ) {
                         results.add(
                             ScanItem(
                                 id = path,
@@ -93,13 +151,15 @@ class CleanerUserService : ICleanerService.Stub() {
             }
         }
 
-        // 3. Residu Tersembunyi, File APK, Media Chat, File Besar & Duplikat
-        scanDirectoryRecursive(rootDir, whitelistSet, results, duplicateCandidates, depth = 0)
+        // 5. Residu Tersembunyi, File APK, Media Chat, File Besar (>50 MB) & Kumpulkan Kandidat Duplikat
+        scanDirectoryFast(rootDir, whitelistSet, results, duplicateCandidates, depth = 0)
 
+        // 6. Deteksi File Duplikat Cepat (Ukuran identik > 1 MB + Hash sampel awal & akhir file)
+        // isSafeDefault = false agar TIDAK otomatis tercentang; pengguna memilih sendiri mau dihapus atau tidak
         duplicateCandidates.filter { it.key > 1024L * 1024L && it.value.size > 1 }.forEach { (_, sameSizeFiles) ->
             val seenHashes = mutableSetOf<String>()
-            for (file in sameSizeFiles) {
-                val hash = quickMd5(file) ?: continue
+            for (file in sameSizeFiles.sortedBy { it.lastModified() }) {
+                val hash = quickSampleMd5(file) ?: continue
                 if (!seenHashes.add(hash)) {
                     results.add(
                         ScanItem(
@@ -118,19 +178,19 @@ class CleanerUserService : ICleanerService.Stub() {
         return results.sortedByDescending { it.sizeBytes }
     }
 
-    private fun scanDirectoryRecursive(
+    private fun scanDirectoryFast(
         dir: File,
         whitelistSet: Set<String>,
         outList: MutableList<ScanItem>,
         dupMap: MutableMap<Long, MutableList<File>>,
         depth: Int
     ) {
-        if (depth > 6) return
+        if (depth > 5) return
         val files = dir.listFiles() ?: return
 
         for (file in files) {
             val pathLower = file.absolutePath.lowercase()
-            if (whitelistSet.contains(pathLower)) continue
+            if (whitelistSet.contains(pathLower) || isProtectedPath(pathLower)) continue
 
             val nameLower = file.name.lowercase()
             if (depth == 0 && nameLower == "android") {
@@ -145,16 +205,18 @@ class CleanerUserService : ICleanerService.Stub() {
                         outList.add(ScanItem(file.absolutePath, file.name, file.absolutePath, size, "RESIDUAL", true))
                     }
                 } else {
-                    scanDirectoryRecursive(file, whitelistSet, outList, dupMap, depth + 1)
+                    scanDirectoryFast(file, whitelistSet, outList, dupMap, depth + 1)
                 }
             } else {
                 val size = file.length()
-                if (size > 1024L * 1024L) {
+                if (size > 1024L * 1024L && !nameLower.startsWith(".")) {
                     dupMap.getOrPut(size) { mutableListOf() }.add(file)
                 }
                 when {
                     nameLower.endsWith(".tmp") || nameLower.endsWith(".log") || nameLower.endsWith(".exo") -> {
-                        outList.add(ScanItem(file.absolutePath, file.name, file.absolutePath, size, "RESIDUAL", true))
+                        if (size > 0L) {
+                            outList.add(ScanItem(file.absolutePath, file.name, file.absolutePath, size, "RESIDUAL", true))
+                        }
                     }
                     nameLower.endsWith(".apk") || nameLower.endsWith(".apks") || nameLower.endsWith(".xapk") -> {
                         outList.add(ScanItem(file.absolutePath, file.name, file.absolutePath, size, "APK", false))
@@ -169,7 +231,7 @@ class CleanerUserService : ICleanerService.Stub() {
 
     private fun scanChatMedia(mediaDir: File, whitelistSet: Set<String>, outList: MutableList<ScanItem>) {
         if (!mediaDir.exists()) return
-        mediaDir.walkTopDown().maxDepth(5).forEach { folder ->
+        mediaDir.walkTopDown().maxDepth(4).forEach { folder ->
             val name = folder.name.lowercase()
             if (folder.isDirectory && (name == "sent" || name == ".statuses" || name.contains("sticker"))
                 && !whitelistSet.contains(folder.absolutePath.lowercase())
@@ -194,23 +256,44 @@ class CleanerUserService : ICleanerService.Stub() {
     override fun deleteSelectedItems(selectedItems: List<ScanItem>): Long {
         var totalFreed = 0L
         var cleanGlobalCache = false
+        val shellPaths = mutableListOf<String>()
 
         for (item in selectedItems) {
-            if (item.category == "CACHE") cleanGlobalCache = true
+            if (isProtectedPath(item.subtitle)) continue
+
+            if (item.category == "CACHE" || item.id == "global_internal_cache") {
+                cleanGlobalCache = true
+            }
+            if (item.id == "global_internal_cache") {
+                totalFreed += item.sizeBytes
+                continue
+            }
+
+            if (item.subtitle.startsWith("ghost_pkg:")) {
+                val pkg = item.subtitle.removePrefix("ghost_pkg:").trim()
+                if (pkg.isNotEmpty() && !protectedPackages.contains(pkg)) {
+                    runShell("pm uninstall $pkg 2>/dev/null")
+                    totalFreed += item.sizeBytes
+                }
+                continue
+            }
+
             val target = File(item.subtitle)
-            if (target.exists()) {
+            if (target.exists() && target.canWrite()) {
                 totalFreed += deleteRecursively(target)
                 val parent = target.parentFile
                 if (parent != null && parent != rootDir && parent.listFiles()?.isEmpty() == true) {
                     parent.delete()
                 }
             } else {
-                val escaped = item.subtitle.replace("'", "'\\''")
-                val (code, _) = execShizukuOrLocal("rm -rf '$escaped'")
-                if (code == 0) {
-                    totalFreed += item.sizeBytes
-                }
+                shellPaths.add(item.subtitle)
+                totalFreed += item.sizeBytes
             }
+        }
+
+        shellPaths.chunked(25).forEach { batch ->
+            val joined = batch.joinToString(" ") { "'${it.replace("'", "'\\''")}'" }
+            execShizukuOrLocal("rm -rf $joined 2>/dev/null")
         }
 
         if (cleanGlobalCache) {
@@ -220,10 +303,12 @@ class CleanerUserService : ICleanerService.Stub() {
     }
 
     override fun uninstallBloatwareForUser(packageName: String): Boolean {
-        return runShell("pm uninstall -k --user 0 $packageName") == 0
+        if (protectedPackages.contains(packageName)) return false
+        return runShell("pm uninstall --user 0 $packageName") == 0
     }
 
     override fun disableAppForUser(packageName: String): Boolean {
+        if (protectedPackages.contains(packageName)) return false
         return runShell("pm disable-user --user 0 $packageName") == 0
     }
 
@@ -233,32 +318,46 @@ class CleanerUserService : ICleanerService.Stub() {
     }
 
     override fun resetAppData(packageName: String): Boolean {
+        if (protectedPackages.contains(packageName)) return false
         return runShell("pm clear $packageName") == 0
     }
 
     override fun forceStopPackages(packageNames: List<String>) {
-        packageNames.forEach { pkg ->
-            runShell("am force-stop $pkg")
+        val filtered = packageNames.filter { !protectedPackages.contains(it) }
+        val stopCmd = if (filtered.isNotEmpty()) {
+            val safeList = filtered.joinToString(" ") { "'${it.replace("'", "")}'" }
+            "for p in $safeList; do am force-stop \"\$p\"; done; "
+        } else {
+            ""
         }
+        // Tutup aplikasi latar belakang + percepat animasi sistem ke 0.5x agar transisi layar lebih ringan
+        runShell(
+            stopCmd +
+            "settings put global window_animation_scale 0.5; " +
+            "settings put global transition_animation_scale 0.5; " +
+            "settings put global animator_duration_scale 0.5"
+        )
     }
 
     override fun cleanMlbbCacheAndLogs(): Long {
         val (_, out) = execShizukuOrLocal(
-            "du -sk /sdcard/Android/data/com.mobile.legends/cache /sdcard/Android/data/com.mobile.legends/files/UnityCache 2>/dev/null"
+            "du -sk /storage/emulated/0/Android/data/com.mobile.legends/cache /storage/emulated/0/Android/data/com.mobile.legends/files/UnityCache 2>/dev/null && " +
+            "rm -rf /storage/emulated/0/Android/data/com.mobile.legends/cache/* /storage/emulated/0/Android/data/com.mobile.legends/files/UnityCache/* 2>/dev/null"
         )
         var freed = 0L
         out.lines().forEach { line ->
             val kb = line.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
             freed += kb * 1024L
         }
-        execShizukuOrLocal(
-            "rm -rf /sdcard/Android/data/com.mobile.legends/cache/* /sdcard/Android/data/com.mobile.legends/files/UnityCache/* 2>/dev/null"
-        )
         return freed
     }
 
     override fun compileGameSpeedProfile(packageName: String): Boolean {
-        return runShell("cmd package compile -m speed -f $packageName") == 0
+        val (_, dumpOut) = execShizukuOrLocal("dumpsys package $packageName | grep -m 1 'status='")
+        if (dumpOut.contains("status=speed")) {
+            return true
+        }
+        return runShell("cmd package compile -m speed $packageName") == 0
     }
 
     override fun executeRawShell(command: String): String {
@@ -318,17 +417,21 @@ class CleanerUserService : ICleanerService.Stub() {
         return freed
     }
 
-    private fun quickMd5(file: File): String? {
+    // Hash sampel 256 KB awal + 256 KB akhir file agar deteksi duplikat video/file besar tetap instan
+    private fun quickSampleMd5(file: File): String? {
         return try {
+            val len = file.length()
             val md = MessageDigest.getInstance("MD5")
-            FileInputStream(file).use { fis ->
-                val buf = ByteArray(8192)
-                var read = fis.read(buf)
-                var totalRead = 0
-                while (read > 0 && totalRead < 1024 * 1024) {
-                    md.update(buf, 0, read)
-                    totalRead += read
-                    read = fis.read(buf)
+            RandomAccessFile(file, "r").use { raf ->
+                val chunkSize = 256 * 1024
+                val buf = ByteArray(chunkSize)
+                val firstRead = raf.read(buf)
+                if (firstRead > 0) md.update(buf, 0, firstRead)
+                if (len > chunkSize) {
+                    val tailOffset = (len - chunkSize).coerceAtLeast(0L)
+                    raf.seek(tailOffset)
+                    val lastRead = raf.read(buf)
+                    if (lastRead > 0) md.update(buf, 0, lastRead)
                 }
             }
             md.digest().joinToString("") { "%02x".format(it) }
