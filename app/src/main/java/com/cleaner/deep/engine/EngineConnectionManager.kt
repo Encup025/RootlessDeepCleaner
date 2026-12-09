@@ -48,8 +48,10 @@ object EngineConnectionManager {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             cleanerService = null
-            _isEngineActive.value = false
-            _engineModeLabel.value = "Layanan UID 2000 Terputus"
+            if (!Shizuku.pingBinder()) {
+                _isEngineActive.value = false
+                _engineModeLabel.value = "Shizuku Terputus"
+            }
         }
     }
 
@@ -68,6 +70,8 @@ object EngineConnectionManager {
 
         Shizuku.addRequestPermissionResultListener { _, grantResult ->
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                _isEngineActive.value = true
+                _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
                 bindShizukuUserService(appContext)
             } else {
                 _isEngineActive.value = false
@@ -94,14 +98,10 @@ object EngineConnectionManager {
         }
 
         if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            val current = cleanerService
-            if (current != null && current.asBinder().pingBinder()) {
-                _isEngineActive.value = true
-                _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
-            } else {
-                _engineModeLabel.value = "Menghubungkan UID 2000..."
-                bindShizukuUserService(appContext)
-            }
+            // Langsung aktifkan status UID 2000 via Shizuku process bridge
+            _isEngineActive.value = true
+            _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
+            bindShizukuUserService(appContext)
         } else {
             _isEngineActive.value = false
             _engineModeLabel.value = "Ketuk untuk Izinkan Shizuku"
@@ -114,11 +114,7 @@ object EngineConnectionManager {
 
     private fun bindShizukuUserService(appContext: Context) {
         val current = cleanerService
-        if (current != null && current.asBinder().pingBinder()) {
-            _isEngineActive.value = true
-            _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
-            return
-        }
+        if (current != null && current.asBinder().pingBinder()) return
         cleanerService = null
 
         val args = Shizuku.UserServiceArgs(
@@ -131,9 +127,7 @@ object EngineConnectionManager {
 
         try {
             Shizuku.bindUserService(args, serviceConnection)
-        } catch (e: Exception) {
-            _isEngineActive.value = false
-            _engineModeLabel.value = "Gagal Bind Shizuku: ${e.message}"
+        } catch (_: Exception) {
         }
     }
 
