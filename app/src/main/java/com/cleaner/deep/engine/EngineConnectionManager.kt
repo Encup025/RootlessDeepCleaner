@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import com.cleaner.deep.BuildConfig
@@ -13,23 +12,29 @@ import com.cleaner.deep.ICleanerService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import rikka.shizuku.Shizuku
+import java.util.concurrent.atomic.AtomicBoolean
 
 object EngineConnectionManager {
 
     private val _isEngineActive = MutableStateFlow(false)
     val isEngineActive: StateFlow<Boolean> = _isEngineActive
 
-    private val _engineModeLabel = MutableStateFlow("Mesin Nonaktif")
+    private val _engineModeLabel = MutableStateFlow("Shizuku Nonaktif (Ketuk untuk Cek)")
     val engineModeLabel: StateFlow<String> = _engineModeLabel
 
     var cleanerService: ICleanerService? = null
         private set
 
-    // Fallback lokal jika service belum ter-bind (tetap bisa scan folder user & daftar app)
     private val localFallbackService = CleanerUserService()
+    private val listenersInitialized = AtomicBoolean(false)
 
     fun getActiveOrFallbackService(): ICleanerService {
-        return cleanerService ?: localFallbackService
+        val remote = cleanerService
+        return if (remote != null && remote.asBinder().pingBinder()) {
+            remote
+        } else {
+            localFallbackService
+        }
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -37,90 +42,130 @@ object EngineConnectionManager {
             if (binder != null && binder.pingBinder()) {
                 cleanerService = ICleanerService.Stub.asInterface(binder)
                 _isEngineActive.value = true
-                _engineModeLabel.value = "Mesin ADB: AKTIF (UID 2000)"
+                _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             cleanerService = null
             _isEngineActive.value = false
-            _engineModeLabel.value = "Mesin Terputus"
+            _engineModeLabel.value = "Layanan UID 2000 Terputus"
+        }
+    }
+
+    private fun ensureListeners(appContext: Context) {
+        if (!listenersInitialized.compareAndSet(false, true)) return
+
+        Shizuku.addBinderReceivedListenerSticky {
+            checkAndBind(appContext)
+        }
+
+        Shizuku.addBinderDeadListener {
+            cleanerService = null
+            _isEngineActive.value = false
+            _engineModeLabel.value = "Shizuku Berhenti (Buka Shizuku)"
+        }
+
+        Shizuku.addRequestPermissionResultListener { _, grantResult ->
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                bindShizukuUserService(appContext)
+            } else {
+                _isEngineActive.value = false
+                _engineModeLabel.value = "Izin Shizuku Ditolak (Ketuk Ulang)"
+            }
         }
     }
 
     fun checkAndBind(context: Context) {
-        // 1. Cek apakah Shizuku / Server UID 2000 sudah aktif di sistem
-        if (Shizuku.pingBinder()) {
-            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                bindShizukuUserService(context)
-            } else {
-                Shizuku.requestPermission(2000)
-            }
+        val appContext = context.applicationContext
+        ensureListeners(appContext)
+
+        if (!Shizuku.pingBinder()) {
+            cleanerService = null
+            _isEngineActive.value = false
+            _engineModeLabel.value = "Shizuku Nonaktif (Jalankan Shizuku)"
             return
         }
 
-        // 2. Cek status pairing mandiri tersimpan
-        val prefs = context.getSharedPreferences("embedded_adb_prefs", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("is_paired", false) && AdbPairingService.discoveredConnectPort > 0) {
-            onWirelessAdbPaired(context, AdbPairingService.discoveredConnectPort)
+        if (Shizuku.isPreV11()) {
+            _isEngineActive.value = false
+            _engineModeLabel.value = "Versi Shizuku Terlalu Lama (< v11)"
+            return
+        }
+
+        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+            val current = cleanerService
+            if (current != null && current.asBinder().pingBinder()) {
+                _isEngineActive.value = true
+                _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
+            } else {
+                _engineModeLabel.value = "Menghubungkan UID 2000..."
+                bindShizukuUserService(appContext)
+            }
         } else {
             _isEngineActive.value = false
-            _engineModeLabel.value = "Mesin Nonaktif (Ketuk untuk Aktivasi)"
+            _engineModeLabel.value = "Ketuk untuk Izinkan Shizuku"
+            try {
+                Shizuku.requestPermission(2000)
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun bindShizukuUserService(context: Context) {
-        if (cleanerService != null) return
+    private fun bindShizukuUserService(appContext: Context) {
+        val current = cleanerService
+        if (current != null && current.asBinder().pingBinder()) {
+            _isEngineActive.value = true
+            _engineModeLabel.value = "Mesin Shizuku: AKTIF (UID 2000)"
+            return
+        }
+        cleanerService = null
+
         val args = Shizuku.UserServiceArgs(
-            ComponentName(context.packageName, CleanerUserService::class.java.name)
+            ComponentName(appContext.packageName, CleanerUserService::class.java.name)
         )
             .daemon(false)
             .processNameSuffix("cleaner_uid2000")
             .debuggable(BuildConfig.DEBUG)
-            .version(1)
+            .version(BuildConfig.VERSION_CODE)
 
         try {
             Shizuku.bindUserService(args, serviceConnection)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            _isEngineActive.value = false
+            _engineModeLabel.value = "Gagal Bind Shizuku: ${e.message}"
         }
     }
 
-    fun onWirelessAdbPaired(context: Context, connectPort: Int) {
-        if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            bindShizukuUserService(context)
-        } else {
-            // Mode mandiri terhubung via Wireless Debugging localhost
-            _isEngineActive.value = true
-            _engineModeLabel.value = if (connectPort > 0) {
-                "Mesin Mandiri: AKTIF (Port $connectPort)"
-            } else {
-                "Mesin Mandiri: SIAP (UID 2000)"
-            }
-        }
+    fun onWirelessAdbPaired(context: Context, connectPort: Int = -1) {
+        checkAndBind(context)
     }
 
     fun startPairingNotification(context: Context) {
-        val intent = Intent(context, AdbPairingService::class.java).apply {
-            action = AdbPairingService.ACTION_START_PAIRING
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
+        if (Shizuku.pingBinder()) {
+            checkAndBind(context)
         } else {
-            context.startService(intent)
+            openShizukuApp(context)
         }
     }
 
     fun openDeveloperOptions(context: Context) {
-        try {
-            val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        openShizukuApp(context)
+    }
+
+    private fun openShizukuApp(context: Context) {
+        val shizukuIntent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (shizukuIntent != null) {
+            shizukuIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(shizukuIntent)
+        } else {
+            try {
+                val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(devIntent)
+            } catch (_: Exception) {
             }
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            val fallback = Intent(Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(fallback)
         }
     }
 }
