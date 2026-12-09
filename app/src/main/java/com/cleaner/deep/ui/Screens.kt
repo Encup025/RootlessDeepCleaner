@@ -98,7 +98,7 @@ fun HomeScreen(
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Whitelist", fontSize = 12.sp)
             }
@@ -186,19 +186,19 @@ fun HomeScreen(
         QuickSummaryCard(
             title = "Sisa Uninstall (Orphan Data)",
             subtitle = if (scanItems.isEmpty()) "Ketuk Pindai untuk mengecek /Android/data" else vm.formatSize(orphanSize),
-            icon = Icons.Rounded.Folder,
+            icon = Icons.Rounded.Info,
             onClick = onNavigateToCleaner
         )
         QuickSummaryCard(
             title = "Cache Aplikasi Massal",
             subtitle = if (scanItems.isEmpty()) "Siap dibersihkan serentak via UID 2000" else vm.formatSize(cacheSize),
-            icon = Icons.Rounded.CleaningServices,
+            icon = Icons.Rounded.Delete,
             onClick = onNavigateToCleaner
         )
         QuickSummaryCard(
             title = "Game Booster MLBB (Anti-Srendat)",
             subtitle = "Optimasi RAM & Speed Profile sebelum main",
-            icon = Icons.Rounded.SportsEsports,
+            icon = Icons.Rounded.PlayArrow,
             onClick = onNavigateToBooster
         )
     }
@@ -236,7 +236,7 @@ private fun QuickSummaryCard(
                 Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
                 Text(subtitle, fontSize = 12.sp, color = TextSecondary)
             }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary)
+            Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = TextSecondary)
         }
     }
 }
@@ -302,7 +302,7 @@ fun CleanerExplorerScreen(vm: CleanerViewModel) {
                     .clip(RoundedCornerShape(12.dp))
                     .background(CardDark)
             ) {
-                Icon(Icons.Rounded.Sort, contentDescription = "Urutkan", tint = CyanAccent)
+                Icon(Icons.Rounded.Refresh, contentDescription = "Urutkan", tint = CyanAccent)
             }
         }
 
@@ -369,7 +369,7 @@ fun CleanerExplorerScreen(vm: CleanerViewModel) {
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                                             contentDescription = null,
                                             tint = CyanAccent
                                         )
@@ -400,7 +400,7 @@ fun CleanerExplorerScreen(vm: CleanerViewModel) {
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Icon(
-                                                    Icons.Rounded.InsertDriveFile,
+                                                    Icons.Rounded.Info,
                                                     contentDescription = null,
                                                     tint = TextSecondary,
                                                     modifier = Modifier.size(18.dp)
@@ -427,7 +427,7 @@ fun CleanerExplorerScreen(vm: CleanerViewModel) {
                                                     modifier = Modifier.size(32.dp)
                                                 ) {
                                                     Icon(
-                                                        Icons.Rounded.VisibilityOff,
+                                                        Icons.Rounded.Close,
                                                         contentDescription = "Whitelist",
                                                         tint = TextSecondary,
                                                         modifier = Modifier.size(16.dp)

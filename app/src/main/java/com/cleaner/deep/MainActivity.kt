@@ -10,10 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -63,19 +60,19 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = currentTab == 1,
                                 onClick = { currentTab = 1 },
-                                icon = { Icon(Icons.Rounded.CleaningServices, contentDescription = null) },
+                                icon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
                                 label = { Text("Pembersih") }
                             )
                             NavigationBarItem(
                                 selected = currentTab == 2,
                                 onClick = { currentTab = 2 },
-                                icon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
+                                icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                                 label = { Text("Aplikasi") }
                             )
                             NavigationBarItem(
                                 selected = currentTab == 3,
                                 onClick = { currentTab = 3 },
-                                icon = { Icon(Icons.Rounded.SportsEsports, contentDescription = null) },
+                                icon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                                 label = { Text("Game Booster") }
                             )
                         }
