@@ -272,18 +272,26 @@ class CleanerUserService : ICleanerService.Stub() {
     private fun execShizukuOrLocal(command: String): Pair<Int, String> {
         try {
             if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                @Suppress("DEPRECATION")
-                val proc = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
-                val out = proc.inputStream.bufferedReader().readText()
+                val method = Shizuku::class.java.getDeclaredMethod(
+                    "newProcess",
+                    Array<String>::class.java,
+                    Array<String>::class.java,
+                    String::class.java
+                )
+                method.isAccessible = true
+                val proc = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+                val out = proc.inputStream.bufferedReader().use { it.readText() }
                 val code = proc.waitFor()
+                proc.destroy()
                 return code to out
             }
         } catch (_: Exception) {
         }
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
-            val out = proc.inputStream.bufferedReader().readText()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
             val code = proc.waitFor()
+            proc.destroy()
             code to out
         } catch (_: Exception) {
             -1 to ""
