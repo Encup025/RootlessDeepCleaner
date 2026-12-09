@@ -1,9 +1,12 @@
 package com.cleaner.deep.engine
 
+import android.content.pm.PackageManager
 import android.os.Environment
 import com.cleaner.deep.ICleanerService
 import com.cleaner.deep.model.ScanItem
+import rikka.shizuku.Shizuku
 import java.io.File
+import java.io.FileInputStream
 import java.security.MessageDigest
 import kotlin.system.exitProcess
 
@@ -24,23 +27,64 @@ class CleanerUserService : ICleanerService.Stub() {
         val whitelistSet = whitelistPaths.map { it.lowercase() }.toHashSet()
         val duplicateCandidates = mutableMapOf<Long, MutableList<File>>()
 
-        // 1. Sisa Uninstall (/Android/data & /Android/obb)
-        listOf("Android/data", "Android/obb").forEach { sub ->
-            val dir = File(rootDir, sub)
-            dir.listFiles()?.forEach { folder ->
-                val pkg = folder.name
-                if (folder.isDirectory && !pkg.startsWith(".") && !installedSet.contains(pkg)
-                    && !whitelistSet.contains(folder.absolutePath.lowercase())
-                ) {
-                    val size = calculateSize(folder)
-                    if (size > 0L) {
+        // 1. Sisa Uninstall (/Android/data & /Android/obb) via jalur UID 2000 Shizuku
+        val (_, orphanOut) = execShizukuOrLocal("du -sk /sdcard/Android/data/* /sdcard/Android/obb/* 2>/dev/null")
+        if (orphanOut.isNotBlank()) {
+            orphanOut.lines().forEach { line ->
+                val parts = line.trim().split(Regex("\\s+"), limit = 2)
+                if (parts.size == 2) {
+                    val sizeBytes = (parts[0].toLongOrNull() ?: 0L) * 1024L
+                    val path = parts[1]
+                    val pkg = File(path).name
+                    if (sizeBytes > 0L && !pkg.startsWith(".") && !installedSet.contains(pkg)
+                        && !whitelistSet.contains(path.lowercase())
+                    ) {
                         results.add(
                             ScanItem(
-                                id = folder.absolutePath,
+                                id = path,
                                 title = pkg,
-                                subtitle = folder.absolutePath,
-                                sizeBytes = size,
+                                subtitle = path,
+                                sizeBytes = sizeBytes,
                                 category = "ORPHAN",
+                                isSafeDefault = true
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            listOf("Android/data", "Android/obb").forEach { sub ->
+                File(rootDir, sub).listFiles()?.forEach { folder ->
+                    val pkg = folder.name
+                    if (folder.isDirectory && !pkg.startsWith(".") && !installedSet.contains(pkg)
+                        && !whitelistSet.contains(folder.absolutePath.lowercase())
+                    ) {
+                        val size = calculateSize(folder)
+                        if (size > 0L) {
+                            results.add(ScanItem(folder.absolutePath, pkg, folder.absolutePath, size, "ORPHAN", true))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Cache Aplikasi Eksternal (/Android/data/<pkg>/cache)
+        val (_, cacheOut) = execShizukuOrLocal("du -sk /sdcard/Android/data/*/cache 2>/dev/null")
+        if (cacheOut.isNotBlank()) {
+            cacheOut.lines().forEach { line ->
+                val parts = line.trim().split(Regex("\\s+"), limit = 2)
+                if (parts.size == 2) {
+                    val sizeBytes = (parts[0].toLongOrNull() ?: 0L) * 1024L
+                    val path = parts[1]
+                    val pkgName = File(path).parentFile?.name ?: "app"
+                    if (sizeBytes > 1024L && !whitelistSet.contains(path.lowercase())) {
+                        results.add(
+                            ScanItem(
+                                id = path,
+                                title = "Cache: $pkgName",
+                                subtitle = path,
+                                sizeBytes = sizeBytes,
+                                category = "CACHE",
                                 isSafeDefault = true
                             )
                         )
@@ -49,32 +93,9 @@ class CleanerUserService : ICleanerService.Stub() {
             }
         }
 
-        // 2. Cache Aplikasi Eksternal (/Android/data/<pkg>/cache)
-        File(rootDir, "Android/data").listFiles()?.forEach { appDir ->
-            val cacheDir = File(appDir, "cache")
-            if (cacheDir.exists() && cacheDir.isDirectory &&
-                !whitelistSet.contains(cacheDir.absolutePath.lowercase())
-            ) {
-                val size = calculateSize(cacheDir)
-                if (size > 1024L) {
-                    results.add(
-                        ScanItem(
-                            id = cacheDir.absolutePath,
-                            title = "Cache: ${appDir.name}",
-                            subtitle = cacheDir.absolutePath,
-                            sizeBytes = size,
-                            category = "CACHE",
-                            isSafeDefault = true
-                        )
-                    )
-                }
-            }
-        }
-
         // 3. Residu Tersembunyi, File APK, Media Chat, File Besar & Duplikat
         scanDirectoryRecursive(rootDir, whitelistSet, results, duplicateCandidates, depth = 0)
 
-        // Deteksi File Duplikat berdasarkan ukuran identik (> 1 MB) + Hash MD5
         duplicateCandidates.filter { it.key > 1024L * 1024L && it.value.size > 1 }.forEach { (_, sameSizeFiles) ->
             val seenHashes = mutableSetOf<String>()
             for (file in sameSizeFiles) {
@@ -121,16 +142,7 @@ class CleanerUserService : ICleanerService.Stub() {
                 if (nameLower == ".thumbnails" || nameLower == "lost.dir" || nameLower == ".trash") {
                     val size = calculateSize(file)
                     if (size > 0L) {
-                        outList.add(
-                            ScanItem(
-                                id = file.absolutePath,
-                                title = file.name,
-                                subtitle = file.absolutePath,
-                                sizeBytes = size,
-                                category = "RESIDUAL",
-                                isSafeDefault = true
-                            )
-                        )
+                        outList.add(ScanItem(file.absolutePath, file.name, file.absolutePath, size, "RESIDUAL", true))
                     }
                 } else {
                     scanDirectoryRecursive(file, whitelistSet, outList, dupMap, depth + 1)
@@ -188,10 +200,15 @@ class CleanerUserService : ICleanerService.Stub() {
             val target = File(item.subtitle)
             if (target.exists()) {
                 totalFreed += deleteRecursively(target)
-                // Hapus folder induk jika menjadi kosong melompong
                 val parent = target.parentFile
                 if (parent != null && parent != rootDir && parent.listFiles()?.isEmpty() == true) {
                     parent.delete()
+                }
+            } else {
+                val escaped = item.subtitle.replace("'", "'\\''")
+                val (code, _) = execShizukuOrLocal("rm -rf '$escaped'")
+                if (code == 0) {
+                    totalFreed += item.sizeBytes
                 }
             }
         }
@@ -226,13 +243,17 @@ class CleanerUserService : ICleanerService.Stub() {
     }
 
     override fun cleanMlbbCacheAndLogs(): Long {
-        val mlbbBase = File(rootDir, "Android/data/com.mobile.legends")
-        if (!mlbbBase.exists()) return 0L
+        val (_, out) = execShizukuOrLocal(
+            "du -sk /sdcard/Android/data/com.mobile.legends/cache /sdcard/Android/data/com.mobile.legends/files/UnityCache 2>/dev/null"
+        )
         var freed = 0L
-        listOf("cache", "files/UnityCache").forEach { sub ->
-            val dir = File(mlbbBase, sub)
-            if (dir.exists()) freed += deleteRecursively(dir)
+        out.lines().forEach { line ->
+            val kb = line.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
+            freed += kb * 1024L
         }
+        execShizukuOrLocal(
+            "rm -rf /sdcard/Android/data/com.mobile.legends/cache/* /sdcard/Android/data/com.mobile.legends/files/UnityCache/* 2>/dev/null"
+        )
         return freed
     }
 
@@ -241,57 +262,70 @@ class CleanerUserService : ICleanerService.Stub() {
     }
 
     override fun executeRawShell(command: String): String {
+        return execShizukuOrLocal(command).second
+    }
+
+    private fun runShell(command: String): Int {
+        return execShizukuOrLocal(command).first
+    }
+
+    private fun execShizukuOrLocal(command: String): Pair<Int, String> {
+        try {
+            if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                @Suppress("DEPRECATION")
+                val proc = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
+                val out = proc.inputStream.bufferedReader().readText()
+                val code = proc.waitFor()
+                return code to out
+            }
+        } catch (_: Exception) {
+        }
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
             val out = proc.inputStream.bufferedReader().readText()
-            proc.waitFor()
-            out
-        } catch (e: Exception) {
-            ""
-        }
-    }
-
-    private fun runShell(cmd: String): Int {
-        return try {
-            Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd)).waitFor()
-        } catch (e: Exception) {
-            -1
-        }
-    }
-
-    private fun quickMd5(file: File): String? {
-        return try {
-            val md = MessageDigest.getInstance("MD5")
-            file.inputStream().use { input ->
-                val buf = ByteArray(8192)
-                var read: Int
-                var total = 0
-                while (input.read(buf).also { read = it } != -1 && total < 262144) {
-                    md.update(buf, 0, read)
-                    total += read
-                }
-            }
-            md.digest().joinToString("") { "%02x".format(it) }
-        } catch (e: Exception) {
-            null
+            val code = proc.waitFor()
+            code to out
+        } catch (_: Exception) {
+            -1 to ""
         }
     }
 
     private fun calculateSize(file: File): Long {
         if (!file.exists()) return 0L
         if (file.isFile) return file.length()
-        return file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        var total = 0L
+        file.walkTopDown().forEach { f ->
+            if (f.isFile) total += f.length()
+        }
+        return total
     }
 
-    private fun deleteRecursively(target: File): Long {
-        var bytes = 0L
-        if (target.isDirectory) {
-            target.listFiles()?.forEach { child ->
-                bytes += deleteRecursively(child)
-            }
+    private fun deleteRecursively(file: File): Long {
+        if (!file.exists()) return 0L
+        var freed = 0L
+        file.walkBottomUp().forEach { f ->
+            val len = if (f.isFile) f.length() else 0L
+            if (f.delete()) freed += len
         }
-        val size = if (target.isFile) target.length() else 0L
-        if (target.delete()) bytes += size
-        return bytes
+        return freed
+    }
+
+    private fun quickMd5(file: File): String? {
+        return try {
+            val md = MessageDigest.getInstance("MD5")
+            FileInputStream(file).use { fis ->
+                val buf = ByteArray(8192)
+                var read = fis.read(buf)
+                var totalRead = 0
+                while (read > 0 && totalRead < 1024 * 1024) {
+                    md.update(buf, 0, read)
+                    totalRead += read
+                    read = fis.read(buf)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
     }
 }
