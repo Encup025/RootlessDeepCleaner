@@ -21,10 +21,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.cleaner.deep.engine.AdbPairingService
 import com.cleaner.deep.engine.EngineConnectionManager
 import com.cleaner.deep.model.ScanItem
 import com.cleaner.deep.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ==========================================
 // TAB 1: BERANDA (DASHBOARD VIVO Y21s)
@@ -663,7 +665,9 @@ fun GameBoosterScreen(vm: CleanerViewModel) {
 
     var cleanMlbbCache by remember { mutableStateOf(true) }
     var forceStopBg by remember { mutableStateOf(true) }
-    var compileSpeed by remember { mutableStateOf(true) }
+    var compileSpeed by remember(isMlbbOptimized) { mutableStateOf(!isMlbbOptimized) }
+    var isForceCompiling by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val ramRatio = if (totalRam > 0) (usedRam.toFloat() / totalRam.toFloat()).coerceIn(0f, 1f) else 0.7f
 
@@ -672,7 +676,7 @@ fun GameBoosterScreen(vm: CleanerViewModel) {
             .fillMaxSize()
             .background(BgDark)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("Game Booster MLBB", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = TextPrimary)
 
@@ -718,8 +722,8 @@ fun GameBoosterScreen(vm: CleanerViewModel) {
             colors = CardDefaults.cardColors(containerColor = CardDark)
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
-                BoosterCheckRow("Deep Force Stop Aplikasi Latar Belakang", forceStopBg) { forceStopBg = it }
-                BoosterCheckRow("Optimasi Speed Profile MLBB (Anti-Stutter)", compileSpeed) { compileSpeed = it }
+                BoosterCheckRow("Deep Force Stop Aplikasi Latar Belakang + Animasi 0.5x", forceStopBg) { forceStopBg = it }
+                BoosterCheckRow("Optimasi Speed Profile MLBB (Otomatis Lewati Jika Optimal)", compileSpeed) { compileSpeed = it }
                 BoosterCheckRow("Bersihkan Cache & Log MLBB (Aman Tanpa Hapus Skin)", cleanMlbbCache) { cleanMlbbCache = it }
             }
         }
@@ -749,11 +753,46 @@ fun GameBoosterScreen(vm: CleanerViewModel) {
             }
         }
 
+        // Tombol Khusus: Paksa Compile Ulang Setelah Patch MLBB
+        OutlinedButton(
+            onClick = {
+                isForceCompiling = true
+                scope.launch {
+                    val output = withContext(Dispatchers.IO) {
+                        EngineConnectionManager.getActiveOrFallbackService()
+                            .executeRawShell("cmd package compile -m speed -f com.mobile.legends 2>&1")
+                    }
+                    isForceCompiling = false
+                    vm.lastActionReport.value = if (output.contains("Success", ignoreCase = true)) {
+                        "Paksa Compile Ulang MLBB (Speed Profile) selesai! Seluruh file game berhasil dikompilasi ulang untuk mengurangi srendat setelah patch."
+                    } else {
+                        "Status Paksa Compile MLBB:\n${output.ifBlank { "Pastikan Shizuku aktif dan Mobile Legends terpasang." }}"
+                    }
+                }
+            },
+            enabled = !isForceCompiling,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            if (isForceCompiling) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = CyanAccent)
+                Spacer(Modifier.width(8.dp))
+                Text("MENGOMPILASI ULANG ASET MLBB...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = CyanAccent)
+                Spacer(Modifier.width(6.dp))
+                Text("PAKSA COMPILE ULANG MLBB (SETELAH PATCH)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = CyanAccent)
+            }
+        }
+
+        // Tombol Utama: Booster Cepat & Buka MLBB
         Button(
             onClick = { vm.boostAndLaunchMlbb(cleanMlbbCache, forceStopBg, compileSpeed) },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .height(50.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = BluePrimary)
         ) {
@@ -780,13 +819,14 @@ private fun BoosterCheckRow(label: String, checked: Boolean, onCheckedChange: (B
 }
 
 // ==========================================
-// MODAL PANEL: MESIN MANDIRI & WHITELIST
+// MODAL PANEL: STATUS SHIZUKU & WHITELIST
 // ==========================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EngineActivationSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val isEngineActive by EngineConnectionManager.isEngineActive.collectAsState()
+    val engineLabel by EngineConnectionManager.engineModeLabel.collectAsState()
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CardDark) {
         Column(
@@ -795,26 +835,23 @@ fun EngineActivationSheet(onDismiss: () -> Unit) {
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Aktivasi Mesin Mandiri (Tanpa Instal Shizuku)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+            Text("Koneksi Mesin Sistem (Shizuku UID 2000)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
             Text(
-                "Status: ${if (isEngineActive) "AKTIF (UID 2000 Siap)" else AdbPairingService.pairingStatusMessage}",
+                "Status: $engineLabel",
                 fontSize = 13.sp,
                 color = if (isEngineActive) EmeraldActive else AmberWarning
             )
             Button(
-                onClick = {
-                    EngineConnectionManager.startPairingNotification(context)
-                    EngineConnectionManager.openDeveloperOptions(context)
-                },
+                onClick = { EngineConnectionManager.startPairingNotification(context) },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("1. Buka Debug Nirkabel & Munculkan Notifikasi Kode")
+                Text("1. Buka Shizuku / Minta Izin Akses")
             }
             OutlinedButton(
                 onClick = { EngineConnectionManager.checkAndBind(context) },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("2. Aktifkan Ulang Cepat (Setelah HP Restart)")
+                Text("2. Segarkan Koneksi UID 2000")
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -834,7 +871,7 @@ fun WhitelistSheet(vm: CleanerViewModel, onDismiss: () -> Unit) {
         ) {
             Text("Daftar Pengecualian (Whitelist)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
             if (paths.isEmpty()) {
-                Text("Belum ada folder/file tambahan yang dikunci. Folder DCIM, Pictures, Documents, dan Download otomatis dilindungi.", fontSize = 12.sp, color = TextSecondary)
+                Text("Mobile Legends, Shizuku, DCIM, Pictures, Documents, dan Download otomatis dilindungi.", fontSize = 12.sp, color = TextSecondary)
             } else {
                 paths.forEach { path ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
