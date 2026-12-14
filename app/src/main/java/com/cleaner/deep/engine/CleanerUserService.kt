@@ -361,14 +361,15 @@ class CleanerUserService : ICleanerService.Stub() {
     }
 
     override fun executeRawShell(command: String): String {
-        return execShizukuOrLocal(command).second
+        return execShizukuOrLocal(command, needShell = true).second
     }
 
     private fun runShell(command: String): Int {
-        return execShizukuOrLocal(command).first
+        return execShizukuOrLocal(command, needShell = true).first
     }
 
-    private fun execShizukuOrLocal(command: String): Pair<Int, String> {
+    private fun execShizukuOrLocal(command: String, needShell: Boolean = false): Pair<Int, String> {
+        var reason = "Shizuku belum berjalan atau izin belum diberikan"
         try {
             if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
                 val method = Shizuku::class.java.getDeclaredMethod(
@@ -384,7 +385,13 @@ class CleanerUserService : ICleanerService.Stub() {
                 proc.destroy()
                 return code to out
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            reason = e.cause?.message ?: e.message ?: e.javaClass.simpleName
+        }
+        // Proses aplikasi biasa tidak boleh menjalankan perintah khusus shell
+        val uid = android.os.Process.myUid()
+        if (needShell && uid != 2000 && uid != 0) {
+            return -1 to "Perintah tidak dijalankan (UID $uid): $reason"
         }
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
